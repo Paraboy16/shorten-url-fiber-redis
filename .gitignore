@@ -1,0 +1,21 @@
+
+# Environment variables and secrets
+.env
+.env.*
+
+# Go binaries
+*.exe
+*.out
+*.test
+
+# Database files
+*.db
+*.sqlite
+*.sqlite3
+
+# IDE files
+.vscode/
+
+# OS files
+.DS_Store
+Thumbs.db
