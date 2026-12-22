@@ -8,7 +8,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/logger"
 	"github.com/joho/godotenv"
-	"github.com/manit/shorten-url-fiber-redis/routes"
+	"github.com/Paraboy16/shorten-url-fiber-redis/routes"
 )
 
 func setupRoutes(app *fiber.App){
