@@ -1,74 +1,115 @@
 package routes
 
 import (
-	"os"
+	"context"
+	"errors"
+	"fmt"
+	"math"
 	"strconv"
 	"time"
 
-	"github.com/Paraboy16/shorten-url-fiber-redis/database"
-	"github.com/go-redis/redis"
 	"github.com/gofiber/fiber/v2"
+
+	"github.com/Paraboy16/shorten-url-fiber-redis/database"
+	"github.com/Paraboy16/shorten-url-fiber-redis/helpers"
+)
+
+const (
+	defaultExpiryHours = 24
+	maxExpiryHours     = 24 * 365
+	maxCodeAttempts    = 5
 )
 
 type request struct {
-	URL string `json:"url"`
+	URL         string `json:"url"`
 	CustomShort string `json:"short"`
-	Expiry time.Duration `json:"expiry"`
+	Expiry      int    `json:"expiry"` // hours
 }
 
 type response struct {
-	URL string `json:"url"`
-	CustomShort string `json:"short"`
-	Expiry time.Duration `json:"expiry"`
-	XRateRemaining int `json:"rate_limit"`
-	XRateLimitRest time.Duration `json:"rate_limit_reset"`
+	URL            string    `json:"url"`
+	Short          string    `json:"short"`
+	ShortURL       string    `json:"short_url"`
+	Expiry         int       `json:"expiry"` // hours
+	ExpiresAt      time.Time `json:"expires_at"`
+	XRateRemaining int       `json:"rate_limit"`
+	XRateLimitRest int       `json:"rate_limit_reset"` // minutes
 }
 
-func ShortenURL(c *fiber.Ctx) error {
-	body := new(request)
-
-	if err:= c.BodyParser(&body); err != nil{
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "cannot parse JSON"})
+// ShortenURL creates a short link.
+func (h *Handler) ShortenURL(c *fiber.Ctx) error {
+	var body request
+	if err := c.BodyParser(&body); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "cannot parse JSON")
 	}
 
-	//implementing rate limiting
-
-	r2 := database.CreateClient(1)
-	defer r2.Close()
-
-	val , err := r2.Get(database.Ctx, c.IP()).Result()
-
-	if err == redis.Nil{
-		_=r2.Set(database.Ctx, c.IP(), os.Getenv("API_QUOTA"), 30*60*time.Second).Err()
-	}else{
-		val, _ = r2.Get(database.Ctx, c.IP()).Result()
-		valInt, _ := strconv.Atoi(val)
-		if valInt <= 0 {
-			limit, _ := r2.TTK(database.Ctx, c.IP()).Result()
-			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
-				"error" : "Rate limit exceeded",
-				"rate_limit_reset": limit / time.Nanosecond/ time.Minute,
-			})
+	url, err := helpers.NormalizeURL(body.URL, h.cfg.Host)
+	if err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, err.Error())
+	}
+	if body.CustomShort != "" {
+		if !helpers.IsShortCode(body.CustomShort) {
+			return fiber.NewError(fiber.StatusBadRequest, "alias must be 3 to 32 letters, numbers, - or _")
 		}
-
+		if helpers.IsReserved(body.CustomShort) {
+			return fiber.NewError(fiber.StatusConflict, "that alias is already taken")
+		}
+	}
+	if body.Expiry == 0 {
+		body.Expiry = defaultExpiryHours
+	}
+	if body.Expiry < 0 || body.Expiry > maxExpiryHours {
+		return fiber.NewError(fiber.StatusBadRequest, fmt.Sprintf("expiry must be 1 to %d hours", maxExpiryHours))
 	}
 
-
-	//chk if the input is actual URL
-
-	if !govalidator.IsURL(body.URL){
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid URL"})
+	quota, err := h.store.TakeQuota(c.UserContext(), c.IP(), h.cfg.Quota, h.cfg.QuotaWindow)
+	if err != nil {
+		return err
+	}
+	resetMinutes := int(math.Ceil(quota.ResetIn.Minutes()))
+	if !quota.Allowed {
+		c.Set(fiber.HeaderRetryAfter, strconv.Itoa(int(quota.ResetIn.Seconds())))
+		return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
+			"error":            "rate limit exceeded",
+			"rate_limit_reset": resetMinutes,
+		})
 	}
 
-	// check for domain error
-
-	if !helpers.RemoveDomainError(body.URL){
-		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "You cant access the domain"})
+	ttl := time.Duration(body.Expiry) * time.Hour
+	short, err := h.createLink(c.UserContext(), body.CustomShort, url, ttl)
+	if errors.Is(err, database.ErrTaken) {
+		return fiber.NewError(fiber.StatusConflict, "that alias is already taken")
+	}
+	if err != nil {
+		return err
 	}
 
-	//enforce https, SSL
+	return c.Status(fiber.StatusCreated).JSON(response{
+		URL:            url,
+		Short:          short,
+		ShortURL:       h.cfg.BaseURL + "/" + short,
+		Expiry:         body.Expiry,
+		ExpiresAt:      time.Now().Add(ttl).UTC().Truncate(time.Second),
+		XRateRemaining: quota.Remaining,
+		XRateLimitRest: resetMinutes,
+	})
+}
 
-	body.URL = helpers.EnforceHTTP(body.URL)
-
-	r2.Decr(database.Ctx, c.IP())
+// createLink saves the URL under the alias, or under a random code if there is none.
+func (h *Handler) createLink(ctx context.Context, alias, url string, ttl time.Duration) (string, error) {
+	if alias != "" {
+		return alias, h.store.CreateLink(ctx, alias, url, ttl)
+	}
+	for range maxCodeAttempts {
+		code, err := helpers.NewShortCode()
+		if err != nil {
+			return "", err
+		}
+		err = h.store.CreateLink(ctx, code, url, ttl)
+		if errors.Is(err, database.ErrTaken) {
+			continue
+		}
+		return code, err
+	}
+	return "", fmt.Errorf("no free short code after %d attempts", maxCodeAttempts)
 }

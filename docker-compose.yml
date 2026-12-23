@@ -1,0 +1,29 @@
+services:
+  web:
+    build: ./web
+    image: ghcr.io/paraboy16/shorten-url-fiber-redis-web
+    restart: unless-stopped
+    ports:
+      - "8000:80"
+    depends_on:
+      - api
+
+  api:
+    build: ./api
+    image: ghcr.io/paraboy16/shorten-url-fiber-redis-api
+    restart: unless-stopped
+    environment:
+      BASE_URL: http://localhost:8000 # short links start with this
+      DB_ADDR: db:6379
+      API_QUOTA: 10 # links per IP address every 30 minutes
+      TRUSTED_PROXIES: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 # Docker's networks, for nginx
+    depends_on:
+      db:
+        condition: service_healthy # the API exits if Redis isn't ready
+
+  db:
+    build: ./db
+    image: ghcr.io/paraboy16/shorten-url-fiber-redis-db
+    restart: unless-stopped
+    volumes:
+      - ./data:/data

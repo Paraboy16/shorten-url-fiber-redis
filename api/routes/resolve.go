@@ -1,34 +1,56 @@
 package routes
 
 import (
-	"github.com/Paraboy16/shorten-url-fiber-redis/database"
+	"time"
+
 	"github.com/gofiber/fiber/v2"
-	"github.com/redis/go-redis"
-	"github.com/redis/go-redis/v9"
+
+	"github.com/Paraboy16/shorten-url-fiber-redis/database"
+	"github.com/Paraboy16/shorten-url-fiber-redis/helpers"
 )
 
-func ResolveURL(c *fiber.Ctx) error {
-	url:= c.Params("url")
-
-	r:= database.CreateClient(0)
-	defer r.Close()
-
-	r.Get(database.Ctx, url).Result()
-
-	if err ==  redis.Nil{
-		return c.Status(fiber.StatusNotFound).JSON(fiber.map{
-			"error" : "short not found in database"
-		})
-	} else if err != nil{
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.map{
-			"error" : "Cannot connect to DB"
-		})
+// ResolveURL redirects a short link to its destination.
+func (h *Handler) ResolveURL(c *fiber.Ctx) error {
+	short := c.Params("short")
+	if !helpers.IsShortCode(short) {
+		return database.ErrNotFound
 	}
+	url, err := h.store.Visit(c.UserContext(), short)
+	if err != nil {
+		return err
+	}
+	// Not a 301: browsers cache those for good, so repeat clicks would go
+	// uncounted and expired links would keep working.
+	c.Set(fiber.HeaderCacheControl, "no-store")
+	return c.Redirect(url, fiber.StatusFound)
+}
 
-	rInr := database.CreateClient(1)
-	defer rInr.Close()
+type statsResponse struct {
+	Short     string    `json:"short"`
+	ShortURL  string    `json:"short_url"`
+	URL       string    `json:"url"`
+	Clicks    int64     `json:"clicks"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
 
-	_ = rInr.Incr(database.Ctx, "counter")
-
-	return c.Redirect(value, 301)
+// LinkStats returns a link's details and click count.
+func (h *Handler) LinkStats(c *fiber.Ctx) error {
+	short := c.Params("short")
+	if !helpers.IsShortCode(short) {
+		return database.ErrNotFound
+	}
+	link, err := h.store.GetLink(c.UserContext(), short)
+	if err != nil {
+		return err
+	}
+	c.Set(fiber.HeaderCacheControl, "no-store")
+	return c.JSON(statsResponse{
+		Short:     short,
+		ShortURL:  h.cfg.BaseURL + "/" + short,
+		URL:       link.URL,
+		Clicks:    link.Clicks,
+		CreatedAt: link.CreatedAt,
+		ExpiresAt: link.ExpiresAt,
+	})
 }

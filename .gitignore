@@ -19,3 +19,14 @@
 # OS files
 .DS_Store
 Thumbs.db
+
+# Example settings are safe to share
+!.env.example
+
+# Frontend
+node_modules/
+dist/
+
+# Redis data written by docker compose
+data/*
+!data/.gitkeep
