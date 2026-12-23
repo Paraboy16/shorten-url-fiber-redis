@@ -26,4 +26,7 @@ services:
     image: ghcr.io/paraboy16/shorten-url-fiber-redis-db
     restart: unless-stopped
     volumes:
-      - ./data:/data
+      - redis-data:/data
+
+volumes:
+  redis-data:

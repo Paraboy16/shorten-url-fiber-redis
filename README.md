@@ -28,7 +28,7 @@ browser ──> web (nginx) ──┬─ /, /assets/…   the React app
 - Each link is a Redis hash (`link:<short>`) that Redis deletes when it expires.
 - Creating a link, counting a click and checking the rate limit are Lua scripts, so each one is atomic.
 - Redirects use status 302. Browsers cache a 301 permanently, which would hide repeat clicks and keep expired links alive.
-- Redis data is saved in `data/`, so links survive a restart.
+- Redis data is saved in a Docker volume (`redis-data`), so links survive a restart.
 
 | Folder | Contents |
 | --- | --- |
